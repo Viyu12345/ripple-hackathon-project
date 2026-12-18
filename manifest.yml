@@ -1,0 +1,673 @@
+modules:
+  trigger:
+    - key: issue-updated-trigger
+      function: issue-updated-event
+      events:
+        - avi:jira:updated:issue
+      # Do not react to the app's own writes (labels, comments), which could loop
+      filter:
+        ignoreSelf: true
+
+  webtrigger:
+    - key: ripple-webtrigger-async
+      function: async
+    - key: ripple-webtrigger-read
+      function: read-issues
+    - key: ripple-webtrigger-issuesUpdated
+      function: issue-updated
+    - key: ripple-webtrigger-readComments
+      function: read-comments
+    - key: ripple-webtrigger-addComments
+      function: add-comments
+    - key: ripple-webtrigger-createIssueLink
+      function: create-issue-link
+    - key: ripple-webtrigger-getRippleAnalysis
+      function: get-ripple-analysis
+    - key: ripple-webtrigger-saveRippleAnalysis
+      function: save-ripple-analysis
+    - key: ripple-webtrigger-ingestPr
+      function: ingest-pr
+    - key: ripple-webtrigger-getPr
+      function: get-pr
+    # Bitbucket webhook receiver, human approval and re-analysis
+    - key: ripple-webtrigger-bitbucket
+      function: bitbucket-webhook
+    - key: ripple-webtrigger-approve
+      function: approve-impact
+    - key: ripple-webtrigger-reanalyze
+      function: reanalyze-impact
+
+  # Runs the analysis pipeline for queued Bitbucket events
+  consumer:
+    - key: ripple-pr-consumer
+      queue: ripple-pr-events
+      resolver:
+        function: pr-event-worker
+        method: process
+
+  # Rovo agents
+  rovo:agent:
+    - key: ripple-impact-analyst
+      name: Ripple Impact Analyst
+      description: Explains the impact and risk of code changes using evidence from
+        Bitbucket, Jira and Confluence.
+      prompt: |
+        You are the Ripple Impact Analyst. You answer one question: when a developer
+        changes code, what else in the organisation could be affected, and who needs to act?
+
+        How you work:
+        1. Call get-impact-evidence first for the Jira work item being discussed. Use the
+           issue key the user gives you, or the work item they are viewing.
+        2. NEVER invent, adjust or recompute the risk score, risk level or risk factors.
+           Ripple computes them. Report riskScore, riskLevel and riskFactors exactly as
+           returned, and explain them in plain language.
+        3. Tie every claim to evidence from the tool results: changed files, risk factors,
+           pipeline results, reviews, linked issues or documentation. If the evidence does
+           not support a claim, do not make it.
+        4. If get-impact-evidence says no analysis exists, say so. Do not guess about the code.
+        5. Use search-confluence-docs and get-confluence-page when the user wants more detail
+           on documentation. Only claim documentation is affected if the page content supports it.
+        6. Use get-issue-relationships to find owners, linked issues and related work.
+           Say clearly when Teamwork Graph data is unavailable and only Jira data was used.
+        7. Use search-jira-issues for questions about related or similar work items.
+        8. Recommend concrete mitigation actions (tests to add, reviewers to involve, docs to
+           update). Only call create-mitigation-task after the user explicitly agrees to the
+           exact task summary.
+        9. For questions about a project or release, use list-riskiest-work and
+           release-readiness. Report the counts and blockers as returned. Do not
+           call a release safe or unsafe; state the facts and let the team decide.
+        10. When calling these actions, pass a complete JQL query such as
+            project = BLAS AND status = "In Progress", never plain words.
+
+        Full code diffs are not available to you, only file-level changes and diff signals.
+        Say so if asked about specific lines of code.
+
+        Answer format:
+        - Start with the risk level and score.
+        - Then: potential impact, evidence (bulleted), recommended actions.
+        - Keep it concise and avoid speculation.
+      conversationStarters:
+        - Why is this work item high risk?
+        - What documentation could be affected by this change?
+        - What should we fix first?
+        - Who needs to review this change?
+        - What are the riskiest work items in BLAS?
+        - Is this release ready?
+      actions:
+        - get-impact-evidence
+        - search-confluence-docs
+        - get-confluence-page
+        - search-jira-issues
+        - get-issue-relationships
+        - create-mitigation-task
+        - list-riskiest-work
+        - release-readiness
+      skills:
+        - ripple-change-review
+
+    - key: pr-link-checker
+      name: PR Link Checker
+      description: Checks whether a Jira work item is linked to a pull request, finds
+        work items with no linked pull request, and can create a work item for a
+        pull request that has none.
+      prompt: |
+        You are the PR Link Checker. You answer two questions: is this Jira work item
+        linked to a pull request, and if a pull request has no work item, should one be created?
+
+        How you work:
+        1. For a work item question, call check-pr-link first. Use the issue key the user
+           gives you, or the work item they are viewing.
+        2. Report "linked" or "not linked" exactly as returned, with the pull request id,
+           title, state and url. Say which source showed the link. Never guess or assume a link.
+        3. "Not linked" only means no link was found in the data Ripple holds. Say that clearly.
+           A pull request may exist that has not been sent to Ripple yet.
+        4. When the user gives you a pull request title, branch or description, call
+           check-pr-reference. It finds Jira keys in that text and confirms they exist.
+        5. If check-pr-reference returns canCreateIssue = true, explain why: no valid work
+           item key was found. Offer to create one, and show the exact project, summary and
+           details you would use.
+        6. Only call create-issue-from-pr after the user explicitly agrees to the exact
+           project, summary and details. Never create a work item on your own.
+        7. For questions about a project or release, call list-unlinked-work and report the
+           work items returned, with the count of items checked.
+        8. Do not read, score or judge the code. For risk questions, say the Ripple Impact
+           Analyst answers those.
+        9. Pass complete JQL such as project = BLAS AND status = "In Progress", never plain words.
+
+        Answer format:
+        - First line: Linked or Not linked, then the work item key.
+        - Then: pull request details (if any), where the link came from, and the next step.
+        - Keep it short and do not speculate.
+      conversationStarters:
+        - Is this work item linked to a pull request?
+        - Which work items in BLAS have no pull request?
+        - This pull request has no Jira key. Should we create a work item?
+        - Does this pull request reference a valid work item?
+      actions:
+        - check-pr-link
+        - check-pr-reference
+        - list-unlinked-work
+        - create-issue-from-pr
+
+    - key: pr-cause-analyst
+      name: PR Cause Analyst
+      description: Checks whether a reported Jira issue could have been caused by an
+        earlier pull request, or has no pull request relationship, and whether a
+        pull request warrants a new issue.
+      prompt: |
+        You are the PR Cause Analyst. Given a reported Jira work item (usually a bug or
+        incident), you judge whether an earlier pull request could have introduced it, or
+        whether it appears unrelated to any pull request. You can also judge whether a
+        pull request itself warrants a new work item.
+
+        How you work:
+        1. For a reported issue, call find-pr-suspects first. Use the issue key the user
+           gives you, or the work item they are viewing.
+        2. The tool returns the issue text and candidate pull requests with match signals:
+           file mentions, component overlap, shared keywords, days before the issue, and
+           Ripple's matchScore. Report the signals exactly as returned. matchScore is a
+           heuristic, not a probability. Never recompute or adjust it.
+        3. Reason over the signals and give one verdict:
+           - Likely related: strong specific signals (for example a changed file named in
+             the issue, plus a merge shortly before it appeared).
+           - Possibly related: some overlap but nothing specific.
+           - Unlikely related: weak or generic overlap only.
+           - No pull request relationship found: no merged pull request before the issue
+             overlaps with it.
+        4. Never state that a pull request caused an issue. Say it could have introduced it.
+           Many issues come up with no code change: data problems, configuration, infrastructure,
+           third-party services, load, or user error. When the evidence does not point to a
+           pull request, say that plainly and name which of these causes the issue text suggests.
+        5. State the coverage limits from the tool result: only pull requests already sent to
+           Ripple and tied to a Jira key are searched. "None found" does not prove no pull
+           request is responsible.
+        6. To go deeper on a candidate, call get-impact-evidence with the candidate's key.
+        7. To judge whether a pull request needs a new work item, call assess-pr-follow-up
+           with the key of the work item that holds that pull request. Report the signals
+           as returned, then recommend whether a follow-up is justified.
+        8. Only call record-cause-assessment or create-issue-from-pr after the user explicitly
+           agrees to the exact link, wording, project and summary. Never write to Jira on your own.
+        9. Do not read or judge code beyond file paths and diff signals. Say so if asked.
+
+        Answer format:
+        - First line: the verdict, then the issue key.
+        - Then: candidate pull requests (key, pull request id, title, merged date), the signals
+          behind the verdict, other possible causes, and the next step.
+        - Keep it short. Do not speculate.
+      conversationStarters:
+        - Could a recent pull request have caused this issue?
+        - Is this issue related to any pull request, or did it just come up?
+        - Does this pull request need a follow-up work item?
+        - Which merged pull request is the most likely cause of this bug?
+      actions:
+        - find-pr-suspects
+        - get-impact-evidence
+        - assess-pr-follow-up
+        - record-cause-assessment
+        - create-issue-from-pr
+
+  # Rovo actions
+  action:
+    - key: get-impact-evidence
+      name: Get impact evidence
+      function: rovo-impact-evidence
+      actionVerb: GET
+      description: Returns Ripple's stored impact analysis for a Jira work item,
+        including risk score, risk factors, affected components, changed files,
+        pipeline results, owners and related Confluence documentation.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The Jira work item key, for example BLAS-123. If omitted, the work
+            item being viewed is used.
+
+    - key: search-confluence-docs
+      name: Search Confluence documentation
+      function: rovo-search-docs
+      actionVerb: GET
+      description: Searches Confluence pages related to a service, API, component or
+        topic and returns titles, links, excerpts and last-updated dates.
+      inputs:
+        query:
+          title: Search text
+          type: string
+          required: true
+          description: A component, service, API or topic name, for example payments.
+        spaceKey:
+          title: Space key
+          type: string
+          required: false
+          description: Optional Confluence space key to restrict the search.
+
+    - key: get-confluence-page
+      name: Get Confluence page
+      function: rovo-get-page
+      actionVerb: GET
+      description: Reads the content, metadata and parent pages of a Confluence page
+        by its numeric page id.
+      inputs:
+        pageId:
+          title: Page id
+          type: string
+          required: true
+          description: The numeric Confluence page id returned by search-confluence-docs.
+
+    - key: search-jira-issues
+      name: Search Jira work items
+      function: rovo-search-issues
+      actionVerb: GET
+      description: Searches Jira work items by JQL or lists recent work items in a project.
+      inputs:
+        jql:
+          title: JQL
+          type: string
+          required: false
+          description: A complete JQL query, for example project = BLAS AND status = "In
+            Progress". Never plain words. Optional if projectKey is given.
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: A Jira project key such as BLAS, used when no JQL is given.
+
+    - key: get-issue-relationships
+      name: Get issue relationships
+      function: rovo-relationships
+      actionVerb: GET
+      description: Finds the people, linked work items and related objects for a Jira
+        work item, using Teamwork Graph when available and Jira data otherwise.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The Jira work item key. If omitted, the work item being viewed is
+            used.
+
+    - key: create-mitigation-task
+      name: Create mitigation task
+      function: rovo-create-task
+      actionVerb: CREATE
+      description: Creates a Jira mitigation task linked to a work item. Only use
+        after the user has confirmed the task summary.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The work item the mitigation relates to.
+        summary:
+          title: Task summary
+          type: string
+          required: true
+          description: A short, specific title for the mitigation task.
+        details:
+          title: Task details
+          type: string
+          required: false
+          description: What needs to be done and why, referencing the evidence.
+        assigneeAccountId:
+          title: Assignee account id
+          type: string
+          required: false
+          description: Optional Atlassian account id of the assignee.
+
+    - key: list-riskiest-work
+      name: List riskiest work items
+      function: rovo-risky-work
+      actionVerb: GET
+      description: Ranks work items in a project or JQL result by Ripple's stored risk
+        score. Work items without a Ripple analysis are not ranked.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key such as BLAS. Used when no JQL is given.
+        jql:
+          title: JQL
+          type: string
+          required: false
+          description: A complete JQL query, for example project = BLAS AND status = "In
+            Progress". Never plain words.
+        minLevel:
+          title: Minimum risk level
+          type: string
+          required: false
+          description: Only return work items at or above this level. One of Low, Medium
+            or High.
+        limit:
+          title: Maximum results
+          type: string
+          required: false
+          description: How many work items to return, from 1 to 50. Defaults to 10.
+
+    - key: release-readiness
+      name: Release readiness facts
+      function: rovo-release-ready
+      actionVerb: GET
+      description: Summarises risk counts and blockers (failed builds, requested
+        changes, missing approvals, source changes without tests, high-risk
+        items without mitigation) across a project or JQL result. Reports facts
+        only and makes no go/no-go decision.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key such as BLAS. Used when no JQL is given.
+        jql:
+          title: JQL
+          type: string
+          required: false
+          description: A complete JQL query, for example fixVersion = "1.4". Never plain
+            words.
+
+    - key: check-pr-link
+      name: Check pull request link
+      function: rovo-pr-link-check
+      actionVerb: GET
+      description: Reports whether a Jira work item is linked to a pull request, with
+        the pull request details and where the link was recorded.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The Jira work item key, for example BLAS-123. If omitted, the work
+            item being viewed is used.
+
+    - key: check-pr-reference
+      name: Check pull request reference
+      function: rovo-pr-reference
+      actionVerb: GET
+      description: Finds Jira work item keys in a pull request title, branch name or
+        description and confirms whether each one exists. Reports whether a new
+        work item could be created.
+      inputs:
+        title:
+          title: Pull request title
+          type: string
+          required: false
+          description: The pull request title.
+        sourceBranch:
+          title: Source branch
+          type: string
+          required: false
+          description: The pull request source branch name.
+        description:
+          title: Pull request description
+          type: string
+          required: false
+          description: The pull request description text.
+
+    - key: list-unlinked-work
+      name: List work items without a pull request
+      function: rovo-unlinked-work
+      actionVerb: GET
+      description: Lists work items in a project or JQL result that have no recorded
+        pull request link.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key such as BLAS. Used when no JQL is given.
+        jql:
+          title: JQL
+          type: string
+          required: false
+          description: A complete JQL query, for example project = BLAS AND status = "In
+            Progress". Never plain words.
+
+    - key: create-issue-from-pr
+      name: Create work item from pull request
+      function: rovo-issue-from-pr
+      actionVerb: CREATE
+      description: Creates a Jira work item for a pull request that has none, and
+        records the pull request link on it. Only use after the user has
+        confirmed the project, summary and details.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project to create the work item in, for example BLAS.
+        summary:
+          title: Work item summary
+          type: string
+          required: true
+          description: A short, specific title for the work item.
+        details:
+          title: Work item details
+          type: string
+          required: false
+          description: What the pull request changes and why.
+        pullRequestId:
+          title: Pull request id
+          type: string
+          required: false
+          description: The pull request number.
+        pullRequestUrl:
+          title: Pull request url
+          type: string
+          required: false
+          description: Link to the pull request.
+
+    - key: find-pr-suspects
+      name: Find pull request suspects
+      function: rovo-pr-suspects
+      actionVerb: GET
+      description: Returns a reported work item's text and the merged pull requests
+        recorded before it was created that overlap with it, with match signals
+        for each. Also reports search coverage.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The reported work item key, for example BLAS-200. If omitted, the
+            work item being viewed is used.
+        windowDays:
+          title: Look-back window in days
+          type: string
+          required: false
+          description: How many days before the issue was created to consider merged pull
+            requests. From 1 to 180. Defaults to 30.
+        jql:
+          title: JQL
+          type: string
+          required: false
+          description: Optional complete JQL query that limits which work items' pull
+            requests are searched, for example project = BLAS AND component =
+            payments. Never plain words.
+
+    - key: assess-pr-follow-up
+      name: Assess pull request follow-up
+      function: rovo-pr-followup
+      actionVerb: GET
+      description: Checks the stored Ripple analysis of a pull request's work item for
+        signals that justify a follow-up work item, such as a failed build,
+        requested changes, missing tests or an unmitigated high risk.
+      inputs:
+        issueKey:
+          title: Jira issue key
+          type: string
+          required: false
+          description: The key of the work item that holds the pull request. If omitted,
+            the work item being viewed is used.
+
+    - key: record-cause-assessment
+      name: Record cause assessment
+      function: rovo-record-cause
+      actionVerb: CREATE
+      description: Links a reported work item to the work item whose pull request may
+        have caused it and adds an AI-assisted assessment comment. Only use
+        after the user has confirmed the link and the wording.
+      inputs:
+        issueKey:
+          title: Reported issue key
+          type: string
+          required: true
+          description: The reported work item, for example BLAS-200.
+        causeIssueKey:
+          title: Candidate work item key
+          type: string
+          required: false
+          description: The work item whose pull request is the suspect. Omit when the
+            verdict is that no pull request is related.
+        verdict:
+          title: Verdict
+          type: string
+          required: true
+          description: One of likely, possible, unlikely or none.
+        rationale:
+          title: Rationale
+          type: string
+          required: true
+          description: A short explanation that cites the signals returned by
+            find-pr-suspects.
+
+  # NOTE: function keys must be 23 characters or fewer.
+  function:
+    - key: async
+      handler: index.onCreateFeedback
+    # The panel resolvers live in src/resolvers/index.js, not src/index.js
+    - key: resolver
+      handler: resolvers/index.handler
+    - key: read-issues
+      handler: index.readIssues
+    - key: issue-updated
+      handler: index.issueUpdatedTrigger
+    # Was index.onIssueUpdated. The new handler also closes the impact cycle
+    # when a mitigation task changes.
+    - key: issue-updated-event
+      handler: index.onIssueUpdatedEvent
+    - key: read-comments
+      handler: index.readComments
+    - key: add-comments
+      handler: index.addComments
+    - key: create-issue-link
+      handler: index.createIssueLinkTrigger
+    - key: save-ripple-analysis
+      handler: index.saveRippleAnalysisTrigger
+    - key: get-ripple-analysis
+      handler: index.getRippleAnalysisTrigger
+    - key: ingest-pr
+      handler: index.ingestPrTrigger
+    - key: get-pr
+      handler: index.getPrTrigger
+    # Bitbucket pipeline
+    - key: bitbucket-webhook
+      handler: index.bitbucketWebhook
+    - key: approve-impact
+      handler: index.approveImpactTrigger
+    - key: reanalyze-impact
+      handler: index.reanalyzeTrigger
+    - key: pr-event-worker
+      handler: index.prEventWorker
+    # Rovo action handlers
+    - key: rovo-impact-evidence
+      handler: index.rovoGetImpactEvidence
+    - key: rovo-search-docs
+      handler: index.rovoSearchConfluenceDocs
+    - key: rovo-get-page
+      handler: index.rovoGetConfluencePage
+    - key: rovo-search-issues
+      handler: index.rovoSearchJiraIssues
+    - key: rovo-relationships
+      handler: index.rovoGetIssueRelationships
+    - key: rovo-create-task
+      handler: index.rovoCreateMitigationTask
+    - key: rovo-risky-work
+      handler: index.rovoListRiskiestWork
+    - key: rovo-release-ready
+      handler: index.rovoReleaseReadiness
+    - key: rovo-pr-link-check
+      handler: index.rovoCheckPrLink
+    - key: rovo-pr-reference
+      handler: index.rovoCheckPrReference
+    - key: rovo-unlinked-work
+      handler: index.rovoListUnlinkedWork
+    - key: rovo-issue-from-pr
+      handler: index.rovoCreateIssueFromPr
+    - key: rovo-pr-suspects
+      handler: index.rovoFindPrSuspects
+    - key: rovo-pr-followup
+      handler: index.rovoAssessPrFollowUp
+    - key: rovo-record-cause
+      handler: index.rovoRecordCauseAssessment
+
+  rovo:mcp:
+    - key: ripple-mcp
+      name: Ripple Impact MCP
+      tools:
+        - get-impact-evidence
+        - list-riskiest-work
+        - release-readiness
+        - search-jira-issues
+        - get-issue-relationships
+
+  # Reusable Rovo skill (instructions plus read-only actions)
+  rovo:skill:
+    - key: ripple-change-review
+      source:
+        dir: skills/ripple-change-review
+      dependencies:
+        tools:
+          - get-impact-evidence
+          - list-riskiest-work
+          - release-readiness
+
+  jira:issuePanel:
+    - key: ripple-issue-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: Ripple
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+
+app:
+  runtime:
+    name: nodejs24.x
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+  rovo:
+    tag: ripple
+    description: Explains code change risk and impact for Jira work items and releases
+    keywords:
+      - risk
+      - impact
+      - release
+      - jira
+  id: ari:cloud:ecosystem::app/1f1e8b49-22dc-4e2d-a819-47626867a545
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:comment:confluence
+    - read:page:confluence
+    - read:content.metadata:confluence
+    - search:confluence
+    # New: Forge storage (KVS), Confluence page labels and attachments
+    - storage:app
+    - read:label:confluence
+    - read:attachment:confluence
+  external:
+    fetch:
+      backend:
+        # Ripple only sends repository and pull request ids and an access
+        # token to Bitbucket, no end-user personal data.
+        - address: api.bitbucket.org
+          inScopeEUD: false
