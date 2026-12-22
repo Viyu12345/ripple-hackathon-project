@@ -124,6 +124,25 @@ forge variables set RIPPLE_COMPONENT_MAP '{
 
 `dependsOn` lists what a component depends on. Ripple reverses it to find the components affected by a change.
 
+For the NorthWind Shopping demo repository, use this map instead (team names are examples):
+
+```
+forge variables set RIPPLE_COMPONENT_MAP '{
+  "api": {
+    "paths": ["src/api"],
+    "owners": ["Web Team"],
+    "service": "shop-api",
+    "workflows": ["Cart", "Checkout"],
+    "consumers": ["storefront"]
+  },
+  "storefront": {
+    "paths": ["app.js", "index.html"],
+    "owners": ["Web Team"],
+    "dependsOn": ["api"]
+  }
+}'
+```
+
 ### Connect the Bitbucket webhook
 
 1. Run `forge webtrigger list` and copy the URL for `ripple-webtrigger-bitbucket`.
@@ -143,7 +162,18 @@ Use the hosted demo site and demo repository described in the private testing in
 4. Open a pull request titled `BLAS-1 test change`. The Jira key in the title, branch name or description is what links the pull request to the work item.
 5. Wait up to a minute.
 
-### What you should see on `BLAS-1`
+### Demo scenario: a small change that breaks the cart
+
+This uses the NorthWind Shopping demo repository.
+
+1. In Jira, create a work item and note its key, for example `BLAS-2`.
+2. From an up-to-date `main`, create the branch `BLAS-2-rename-cart-lines`.
+3. In `src/api/routes.js`, in the `GET /api/cart` response, change `{ lines, totals: ... }` to `{ items: lines, totals: ... }`.
+4. Commit, push and open a pull request titled `BLAS-2 rename cart lines to items`.
+
+The storefront (`app.js`) still reads `lines`, so the cart breaks, while the existing tests still pass. Ripple flags the change to an API file with no tests, and with the component map above it shows the storefront in the blast radius. Ripple does not detect the broken field itself, so a reviewer needs to check the consumers it lists.
+
+### What you should see on the work item
 
 - A comment beginning "Ripple impact analysis" with the risk level, score and main factors.
 - A `ripple-review` label for Medium or High risk.
